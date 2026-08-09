@@ -71,7 +71,9 @@ func TestCIMDPolicyValidate(t *testing.T) {
 		{name: "defaults are supported"},
 		{name: "authorization code and refresh token are supported", grantTypes: []string{"authorization_code", "refresh_token"}},
 		{name: "device code is supported", grantTypes: []string{string(fosite.GrantTypeDeviceCode)}},
-		{name: "client credentials is rejected", grantTypes: []string{"client_credentials"}, wantError: "unsupported grant_type"},
+		{name: "unsupported grant types are ignored", grantTypes: []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"}},
+		{name: "client credentials alone cannot initiate authorization", grantTypes: []string{"client_credentials"}, wantError: "must enable"},
+		{name: "only unsupported grant types are rejected", grantTypes: []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}, wantError: "must enable"},
 		{name: "refresh token cannot initiate authorization", grantTypes: []string{"refresh_token"}, wantError: "must enable"},
 		{name: "implicit response is rejected", grantTypes: []string{"authorization_code"}, responseTypes: []string{"token"}, wantError: "unsupported response_type"},
 	} {
@@ -412,6 +414,35 @@ func TestGetClient_MetadataDocument(t *testing.T) {
 		assert.Equal(t, "App", fc2.(Client).Name)
 	})
 
+	t.Run("unsupported grant types are dropped, not fatal", func(t *testing.T) {
+		bearerBody := `{"client_id":"https://8.8.8.8/oauth/client","client_name":"App","redirect_uris":["https://app/cb"],"token_endpoint_auth_method":"none","response_types":["code"],"grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"]}`
+		resp := testutils.NewMockResponse(http.StatusOK, bearerBody) //nolint:bodyclose // mock response, no real body
+		s := newMetadataStore(t, map[string]*http.Response{id: resp})
+
+		fc, err := s.GetClient(t.Context(), id)
+		require.NoError(t, err)
+		client := fc.(Client)
+		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, client.MetadataGrantTypes)
+		assert.Equal(t, fosite.Arguments{"authorization_code", "refresh_token"}, client.GetGrantTypes())
+
+		stored, err := s.firstClientByID(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, stored.MetadataGrantTypes)
+	})
+
+	t.Run("only unsupported grant types are rejected and not persisted", func(t *testing.T) {
+		bearerOnlyBody := `{"client_id":"https://8.8.8.8/oauth/client","client_name":"App","redirect_uris":["https://app/cb"],"token_endpoint_auth_method":"none","grant_types":["urn:ietf:params:oauth:grant-type:jwt-bearer"]}`
+		resp := testutils.NewMockResponse(http.StatusOK, bearerOnlyBody) //nolint:bodyclose // mock response, no real body
+		s := newMetadataStore(t, map[string]*http.Response{id: resp})
+
+		_, err := s.GetClient(t.Context(), id)
+		require.ErrorIs(t, err, fosite.ErrInvalidClient)
+
+		var count int64
+		require.NoError(t, s.db.Model(&model.OidcClient{}).Where("id = ?", id).Count(&count).Error)
+		assert.Zero(t, count)
+	})
+
 	// A display-only change must not cost the user their consent
 	t.Run("refetch when stale preserves consent", func(t *testing.T) {
 		resp := testutils.NewMockResponse(http.StatusOK, body) //nolint:bodyclose // mock response, no real body
@@ -604,6 +635,29 @@ func TestBuildClientFromMetadata_RecordsDeclaredCapabilities(t *testing.T) {
 		client, err := buildClientFromMetadata(doc, id)
 		require.NoError(t, err)
 		assert.Equal(t, datatype.StringList{"authorization_code"}, client.MetadataGrantTypes)
+	})
+
+	t.Run("unsupported grant types are not recorded", func(t *testing.T) {
+		doc := &fosite.ClientMetadataDocument{
+			ClientID:                id,
+			RedirectURIs:            []string{"https://app.example.com/cb"},
+			TokenEndpointAuthMethod: "none",
+			GrantTypes:              []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		}
+		client, err := buildClientFromMetadata(doc, id)
+		require.NoError(t, err)
+		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, client.MetadataGrantTypes)
+	})
+
+	t.Run("only unsupported grant types are rejected", func(t *testing.T) {
+		doc := &fosite.ClientMetadataDocument{
+			ClientID:                id,
+			RedirectURIs:            []string{"https://app.example.com/cb"},
+			TokenEndpointAuthMethod: "none",
+			GrantTypes:              []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		}
+		_, err := buildClientFromMetadata(doc, id)
+		require.ErrorContains(t, err, "must enable")
 	})
 }
 

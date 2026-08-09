@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -120,8 +121,32 @@ func (p cimdPolicy) AllowCIMDClient(_ context.Context, id string) error {
 	return nil
 }
 
+// splitSupportedGrantTypes separates declared grant types into those Pocket ID implements for metadata clients and those it ignores
+func splitSupportedGrantTypes(grantTypes []string) (supported, ignored []string) {
+	for _, grantType := range grantTypes {
+		switch grantType {
+		case string(fosite.GrantTypeAuthorizationCode), string(fosite.GrantTypeDeviceCode), string(fosite.GrantTypeRefreshToken):
+			supported = append(supported, grantType)
+		default:
+			ignored = append(ignored, grantType)
+		}
+	}
+	return supported, ignored
+}
+
+// hasInitiatingGrantType reports whether the grant types include a flow that can initiate authorization
+func hasInitiatingGrantType(grantTypes []string) bool {
+	for _, grantType := range grantTypes {
+		switch grantType {
+		case string(fosite.GrantTypeAuthorizationCode), string(fosite.GrantTypeDeviceCode):
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateCIMDClient restricts generic CIMD features to those supported by Pocket ID's client model
-func (cimdPolicy) ValidateCIMDClient(_ context.Context, doc *fosite.ClientMetadataDocument) error {
+func (cimdPolicy) ValidateCIMDClient(ctx context.Context, doc *fosite.ClientMetadataDocument) error {
 	// Require public-client authentication because Pocket ID does not persist CIMD key material
 	switch doc.TokenEndpointAuthMethod {
 	case "none":
@@ -129,22 +154,16 @@ func (cimdPolicy) ValidateCIMDClient(_ context.Context, doc *fosite.ClientMetada
 		return fmt.Errorf("client metadata documents only support token_endpoint_auth_method %q, got %q", "none", doc.TokenEndpointAuthMethod)
 	}
 
-	// Restrict metadata clients to grant types implemented by Pocket ID and require a flow that can initiate authorization
+	// Filter metadata clients down to the grant types implemented by Pocket ID, ignoring the rest, and require a flow that can initiate authorization
 	grantTypes := doc.GrantTypes
 	if len(grantTypes) == 0 {
 		grantTypes = []string{string(fosite.GrantTypeAuthorizationCode)}
 	}
-	hasInitiatingGrant := false
-	for _, grantType := range grantTypes {
-		switch grantType {
-		case string(fosite.GrantTypeAuthorizationCode), string(fosite.GrantTypeDeviceCode):
-			hasInitiatingGrant = true
-		case string(fosite.GrantTypeRefreshToken):
-		default:
-			return fmt.Errorf("client metadata document contains unsupported grant_type %q", grantType)
-		}
+	supported, ignored := splitSupportedGrantTypes(grantTypes)
+	if len(ignored) > 0 {
+		slog.InfoContext(ctx, "Ignoring unsupported grant types in client metadata document", "client_id", doc.ClientID, "grant_types", ignored)
 	}
-	if !hasInitiatingGrant {
+	if !hasInitiatingGrantType(supported) {
 		return errors.New("client metadata document must enable authorization_code or device_code")
 	}
 
@@ -193,11 +212,16 @@ func buildClientFromMetadata(doc *fosite.ClientMetadataDocument, rawURL string) 
 		return model.OidcClient{}, err
 	}
 
-	// Record what the document says the client restricts itself to, so it is not silently granted capabilities it never declared
+	// Record the declared grant types the client restricts itself to, filtered to those Pocket ID implements, so it is neither silently granted capabilities it never declared nor granted unsupported grants
 	// RFC 7591 section 2 defaults an omitted grant_types to authorization_code
 	grantTypes := doc.GrantTypes
 	if len(grantTypes) == 0 {
 		grantTypes = []string{"authorization_code"}
+	}
+	grantTypes, _ = splitSupportedGrantTypes(grantTypes)
+	// Mirrors the initiating-grant requirement ValidateCIMDClient enforces, so a document that cannot start a flow is never persisted
+	if !hasInitiatingGrantType(grantTypes) {
+		return model.OidcClient{}, errors.New("client metadata document must enable authorization_code or device_code")
 	}
 
 	client := model.OidcClient{
