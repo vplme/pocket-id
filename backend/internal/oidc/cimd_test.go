@@ -422,12 +422,9 @@ func TestGetClient_MetadataDocument(t *testing.T) {
 		fc, err := s.GetClient(t.Context(), id)
 		require.NoError(t, err)
 		client := fc.(Client)
-		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, client.MetadataGrantTypes)
+		// The declaration is stored verbatim, but the unsupported grant is never granted
+		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"}, client.MetadataGrantTypes)
 		assert.Equal(t, fosite.Arguments{"authorization_code", "refresh_token"}, client.GetGrantTypes())
-
-		stored, err := s.firstClientByID(t.Context(), id)
-		require.NoError(t, err)
-		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, stored.MetadataGrantTypes)
 	})
 
 	t.Run("only unsupported grant types are rejected and not persisted", func(t *testing.T) {
@@ -637,7 +634,8 @@ func TestBuildClientFromMetadata_RecordsDeclaredCapabilities(t *testing.T) {
 		assert.Equal(t, datatype.StringList{"authorization_code"}, client.MetadataGrantTypes)
 	})
 
-	t.Run("unsupported grant types are not recorded", func(t *testing.T) {
+	// The declaration is stored verbatim; unsupported grants are ignored by GetGrantTypes at use time
+	t.Run("unsupported grant types are recorded as declared", func(t *testing.T) {
 		doc := &fosite.ClientMetadataDocument{
 			ClientID:                id,
 			RedirectURIs:            []string{"https://app.example.com/cb"},
@@ -646,18 +644,7 @@ func TestBuildClientFromMetadata_RecordsDeclaredCapabilities(t *testing.T) {
 		}
 		client, err := buildClientFromMetadata(doc, id)
 		require.NoError(t, err)
-		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token"}, client.MetadataGrantTypes)
-	})
-
-	t.Run("only unsupported grant types are rejected", func(t *testing.T) {
-		doc := &fosite.ClientMetadataDocument{
-			ClientID:                id,
-			RedirectURIs:            []string{"https://app.example.com/cb"},
-			TokenEndpointAuthMethod: "none",
-			GrantTypes:              []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"},
-		}
-		_, err := buildClientFromMetadata(doc, id)
-		require.ErrorContains(t, err, "must enable")
+		assert.Equal(t, datatype.StringList{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"}, client.MetadataGrantTypes)
 	})
 }
 

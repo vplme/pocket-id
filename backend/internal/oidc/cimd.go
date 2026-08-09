@@ -212,16 +212,11 @@ func buildClientFromMetadata(doc *fosite.ClientMetadataDocument, rawURL string) 
 		return model.OidcClient{}, err
 	}
 
-	// Record the declared grant types the client restricts itself to, filtered to those Pocket ID implements, so it is neither silently granted capabilities it never declared nor granted unsupported grants
+	// Record what the document says the client restricts itself to, so it is not silently granted capabilities it never declared
 	// RFC 7591 section 2 defaults an omitted grant_types to authorization_code
 	grantTypes := doc.GrantTypes
 	if len(grantTypes) == 0 {
 		grantTypes = []string{"authorization_code"}
-	}
-	grantTypes, _ = splitSupportedGrantTypes(grantTypes)
-	// Mirrors the initiating-grant requirement ValidateCIMDClient enforces, so a document that cannot start a flow is never persisted
-	if !hasInitiatingGrantType(grantTypes) {
-		return model.OidcClient{}, errors.New("client metadata document must enable authorization_code or device_code")
 	}
 
 	client := model.OidcClient{
