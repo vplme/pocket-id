@@ -129,19 +129,17 @@ func (cimdPolicy) ValidateCIMDClient(_ context.Context, doc *fosite.ClientMetada
 		return fmt.Errorf("client metadata documents only support token_endpoint_auth_method %q, got %q", "none", doc.TokenEndpointAuthMethod)
 	}
 
-	// Restrict metadata clients to grant types implemented by Pocket ID and require a flow that can initiate authorization
+	// Ignore grant types not implemented by Pocket ID (the document may target other servers),
+	// but require a flow that can initiate authorization
 	grantTypes := doc.GrantTypes
 	if len(grantTypes) == 0 {
 		grantTypes = []string{string(fosite.GrantTypeAuthorizationCode)}
 	}
 	hasInitiatingGrant := false
 	for _, grantType := range grantTypes {
-		switch grantType {
-		case string(fosite.GrantTypeAuthorizationCode), string(fosite.GrantTypeDeviceCode):
+		if grantType == string(fosite.GrantTypeAuthorizationCode) || grantType == string(fosite.GrantTypeDeviceCode) {
 			hasInitiatingGrant = true
-		case string(fosite.GrantTypeRefreshToken):
-		default:
-			return fmt.Errorf("client metadata document contains unsupported grant_type %q", grantType)
+			break
 		}
 	}
 	if !hasInitiatingGrant {
